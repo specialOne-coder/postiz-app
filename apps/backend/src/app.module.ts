@@ -38,7 +38,7 @@ import { ViralsPublicModule } from '@gitroom/backend/api/routes/virals/virals.pu
       throttlers: [
         {
           ttl: 3600000,
-          limit: process.env.API_LIMIT ? Number(process.env.API_LIMIT) : 30,
+          limit: process.env.API_LIMIT ? Number(process.env.API_LIMIT) : 90,
         },
       ],
       storage: new ThrottlerStorageRedisService(ioRedis),

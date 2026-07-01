@@ -7,11 +7,23 @@ import {
 } from '@gitroom/nestjs-libraries/integrations/social/social.integrations.interface';
 import { makeId } from '@gitroom/nestjs-libraries/services/make.is';
 import dayjs from 'dayjs';
-import { SocialAbstract } from '@gitroom/nestjs-libraries/integrations/social.abstract';
-import { FacebookDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
+import {
+  SocialAbstract,
+  ValidityMedia,
+} from '@gitroom/nestjs-libraries/integrations/social.abstract';
+import {
+  FacebookDto,
+  FACEBOOK_PRESET_MAX_CHARS,
+} from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/facebook.dto';
 import { DribbbleDto } from '@gitroom/nestjs-libraries/dtos/posts/providers-settings/dribbble.dto';
 import { Integration } from '@prisma/client';
+import { hasExtension } from '@gitroom/helpers/utils/has.extension';
+import { timer } from '@gitroom/helpers/utils/timer';
+import { Rules } from '@gitroom/nestjs-libraries/chat/rules.description.decorator';
 
+@Rules(
+  "Facebook posts can be text only, or include photos or a video. If it's a story, it must have at least one attachment (photo or video), and each media is published as a separate story."
+)
 export class FacebookProvider extends SocialAbstract implements SocialProvider {
   identifier = 'facebook';
   name = 'Facebook Page';
@@ -24,14 +36,29 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     'pages_read_engagement',
     'read_insights',
   ];
-  override maxConcurrentJob = 100; // Facebook has reasonable rate limits
+  override maxConcurrentJob = 500; // Facebook has reasonable rate limits
   editor = 'normal' as const;
   maxLength() {
     return 63206;
   }
   dto = FacebookDto;
 
-  override handleErrors(body: string):
+  override async checkValidity(
+    [firstPost]: Array<ValidityMedia[]>,
+    settings: any
+  ): Promise<string | true> {
+    if (settings?.post_type === 'story') {
+      if (!firstPost?.length) {
+        return 'Story should have at least one media';
+      }
+    }
+    return true;
+  }
+
+  override handleErrors(
+    body: string,
+    status: number
+  ):
     | {
         type: 'refresh-token' | 'bad-body';
         value: string;
@@ -42,13 +69,6 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       return {
         type: 'refresh-token' as const,
         value: 'Please re-authenticate your Facebook account',
-      };
-    }
-
-    if (body.indexOf('490') > -1) {
-      return {
-        type: 'refresh-token' as const,
-        value: 'Access token expired, please re-authenticate',
       };
     }
 
@@ -89,6 +109,13 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       };
     }
 
+    if (body.indexOf('2069019') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value: 'Invalid file',
+      }
+    }
+
     if (body.indexOf('1404102') > -1) {
       return {
         type: 'bad-body' as const,
@@ -101,6 +128,13 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       return {
         type: 'refresh-token' as const,
         value: 'Page publishing authorization required, please re-authenticate',
+      };
+    }
+
+    if (body.indexOf('1366051') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value: 'These photos were already posted.',
       };
     }
 
@@ -129,7 +163,8 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     if (body.indexOf('1404112') > -1) {
       return {
         type: 'bad-body' as const,
-        value: 'For security reasons, your account has limited access to the site for a few days',
+        value:
+          'For security reasons, your account has limited access to the site for a few days',
       };
     }
 
@@ -152,6 +187,34 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
       return {
         type: 'bad-body' as const,
         value: 'Facebook service temporarily unavailable',
+      };
+    }
+
+    if (body.indexOf('4854002') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'Confirm your identity before you can publish as this Page. Open the Facebook app on your phone and follow the instructions',
+      };
+    }
+    if (body.indexOf('(#100) No permission to publish the video') > -1) {
+      return {
+        type: 'bad-body' as const,
+        value: 'Facebook return: No permission to publish the video',
+      };
+    }
+    if (body.indexOf('490') > -1) {
+      return {
+        type: 'refresh-token' as const,
+        value: 'Access token expired, please re-authenticate',
+      };
+    }
+
+    if (status === 401) {
+      return {
+        type: 'bad-body' as const,
+        value:
+          'An unknown error occurred, please try again later or contact support',
       };
     }
 
@@ -283,14 +346,15 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
     // Fetch pages the user explicitly shared during the OAuth dialog
     await fetchPaginated(
-      `https://graph.facebook.com/v20.0/me/accounts?fields=id,username,name,picture.type(large)&limit=100&access_token=${accessToken}`
+      `https://graph.facebook.com/v20.0/me/accounts?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
     );
 
     // Also fetch pages via Business Manager API to discover pages
     // not selected during the OAuth page selection step
     try {
-      let bizUrl: string | undefined =
-        `https://graph.facebook.com/v20.0/me/businesses?access_token=${accessToken}`;
+      let bizUrl:
+        | string
+        | undefined = `https://graph.facebook.com/v20.0/me/businesses?access_token=${accessToken}`;
 
       while (bizUrl) {
         const bizResponse = await (await fetch(bizUrl)).json();
@@ -298,7 +362,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
           for (const business of bizResponse.data) {
             try {
               await fetchPaginated(
-                `https://graph.facebook.com/v20.0/${business.id}/owned_pages?fields=id,username,name,picture.type(large)&limit=100&access_token=${accessToken}`
+                `https://graph.facebook.com/v20.0/${business.id}/owned_pages?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
               );
             } catch {
               // Continue with other businesses
@@ -306,7 +370,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
             try {
               await fetchPaginated(
-                `https://graph.facebook.com/v20.0/${business.id}/client_pages?fields=id,username,name,picture.type(large)&limit=100&access_token=${accessToken}`
+                `https://graph.facebook.com/v20.0/${business.id}/client_pages?fields=id,username,name,access_token,picture.type(large)&limit=100&access_token=${accessToken}`
               );
             } catch {
               // Continue with other businesses
@@ -324,27 +388,73 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
 
   async fetchPageInformation(accessToken: string, data: { page: string }) {
     const pageId = data.page;
-    const {
-      id,
-      name,
-      access_token,
-      username,
-      picture: {
-        data: { url },
-      },
-    } = await (
-      await fetch(
-        `https://graph.facebook.com/v20.0/${pageId}?fields=username,access_token,name,picture.type(large)&access_token=${accessToken}`
-      )
-    ).json();
+    const fields = 'id,username,name,access_token,picture.type(large)';
 
-    return {
-      id,
-      name,
-      access_token,
-      picture: url,
-      username,
+    const searchPaginated = async (startUrl: string) => {
+      let url: string | undefined = startUrl;
+      while (url) {
+        const response = await (await fetch(url)).json();
+        if (response.data) {
+          const page = response.data.find(
+            (p: any) => String(p.id) === String(pageId)
+          );
+          if (page) {
+            return {
+              id: page.id,
+              name: page.name,
+              access_token: page.access_token,
+              picture: page.picture?.data?.url || '',
+              username: page.username,
+            };
+          }
+        }
+        url = response.paging?.next;
+      }
+      return null;
     };
+
+    // 1. Check /me/accounts
+    const fromAccounts = await searchPaginated(
+      `https://graph.facebook.com/v20.0/me/accounts?fields=${fields}&limit=100&access_token=${accessToken}`
+    );
+    if (fromAccounts) return fromAccounts;
+
+    // 2. Check Business Manager owned_pages and client_pages
+    try {
+      let bizUrl:
+        | string
+        | undefined = `https://graph.facebook.com/v20.0/me/businesses?access_token=${accessToken}`;
+
+      while (bizUrl) {
+        const bizResponse = await (await fetch(bizUrl)).json();
+        if (bizResponse.data) {
+          for (const business of bizResponse.data) {
+            try {
+              const fromOwned = await searchPaginated(
+                `https://graph.facebook.com/v20.0/${business.id}/owned_pages?fields=${fields}&limit=100&access_token=${accessToken}`
+              );
+              if (fromOwned) return fromOwned;
+            } catch {
+              // Continue with other businesses
+            }
+
+            try {
+              const fromClient = await searchPaginated(
+                `https://graph.facebook.com/v20.0/${business.id}/client_pages?fields=${fields}&limit=100&access_token=${accessToken}`
+              );
+              if (fromClient) return fromClient;
+            } catch {
+              // Continue with other businesses
+            }
+          }
+        }
+        bizUrl = bizResponse.paging?.next;
+      }
+    } catch {
+      // Business Manager API not available for all users
+    }
+
+    throw new Error('Page not found in your accounts');
   }
 
   async post(
@@ -353,10 +463,109 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     postDetails: PostDetails<FacebookDto>[]
   ): Promise<PostResponse[]> {
     const [firstPost] = postDetails;
+    const isStory = firstPost?.settings?.post_type === 'story';
 
     let finalId = '';
     let finalUrl = '';
-    if ((firstPost?.media?.[0]?.path?.indexOf('mp4') || -2) > -1) {
+    if (isStory) {
+      let lastPostId = '';
+      for (const media of firstPost?.media || []) {
+        const isVideoStory = hasExtension(media.path, 'mp4');
+        if (isVideoStory) {
+          const { video_id, upload_url } = await (
+            await this.fetch(
+              `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=start&access_token=${accessToken}`,
+              {
+                method: 'POST',
+              },
+              'start video story upload'
+            )
+          ).json();
+
+          await this.fetch(
+            upload_url,
+            {
+              method: 'POST',
+              headers: {
+                Authorization: `OAuth ${accessToken}`,
+                file_url: media.path,
+              },
+            },
+            'upload video story'
+          );
+
+          let videoStatus = 'in_progress';
+          let attempts = 0;
+          const maxAttempts = 54; // ~9 minutes at 10s interval
+          while (videoStatus !== 'upload_complete' && videoStatus !== 'ready') {
+            if (attempts++ >= maxAttempts) {
+              throw new Error('Video processing timed out');
+            }
+
+            const { status } = await (
+              await this.fetch(
+                `https://graph.facebook.com/v20.0/${video_id}?fields=status&access_token=${accessToken}`,
+                undefined,
+                '',
+                0,
+                true
+              )
+            ).json();
+            videoStatus = status?.video_status || 'in_progress';
+            if (videoStatus === 'error') {
+              throw new Error('Video processing failed');
+            }
+            if (videoStatus !== 'upload_complete' && videoStatus !== 'ready') {
+              await timer(10000);
+            }
+          }
+
+          const { post_id: storyPostId } = await (
+            await this.fetch(
+              `https://graph.facebook.com/v20.0/${id}/video_stories?upload_phase=finish&video_id=${video_id}&access_token=${accessToken}`,
+              {
+                method: 'POST',
+              },
+              'finish video story upload'
+            )
+          ).json();
+
+          lastPostId = storyPostId;
+        } else {
+          const { id: photoId } = await (
+            await this.fetch(
+              `https://graph.facebook.com/v20.0/${id}/photos?access_token=${accessToken}`,
+              {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                },
+                body: JSON.stringify({
+                  url: media.path,
+                  published: false,
+                }),
+              },
+              'upload photo story'
+            )
+          ).json();
+
+          const { post_id: storyPostId } = await (
+            await this.fetch(
+              `https://graph.facebook.com/v20.0/${id}/photo_stories?photo_id=${photoId}&access_token=${accessToken}`,
+              {
+                method: 'POST',
+              },
+              'publish photo story'
+            )
+          ).json();
+
+          lastPostId = storyPostId;
+        }
+      }
+
+      finalId = lastPostId;
+      finalUrl = `https://www.facebook.com/stories/${lastPostId}`;
+    } else if (hasExtension(firstPost?.media?.[0]?.path, 'mp4')) {
       const {
         id: videoId,
         permalink_url,
@@ -407,30 +616,90 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
             })
           );
 
-      const {
-        id: postId,
-        permalink_url,
-        ...all
-      } = await (
-        await this.fetch(
-          `https://graph.facebook.com/v20.0/${id}/feed?access_token=${accessToken}&fields=id,permalink_url`,
-          {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
+      // Background presets are only valid on text-only posts (no media) and
+      // Facebook caps them at ~130 chars, so we only attach the preset when it
+      // can apply.
+      const presetId =
+        !uploadPhotos?.length &&
+        firstPost?.settings?.text_format_preset_id &&
+        (firstPost.message?.length || 0) <= FACEBOOK_PRESET_MAX_CHARS
+          ? firstPost.settings.text_format_preset_id
+          : undefined;
+
+      const publishFeed = async (withPreset: boolean) =>
+        (
+          await this.fetch(
+            `https://graph.facebook.com/v20.0/${id}/feed?access_token=${accessToken}&fields=id,permalink_url`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+              },
+              body: JSON.stringify({
+                ...(uploadPhotos?.length
+                  ? { attached_media: uploadPhotos }
+                  : {}),
+                ...(firstPost?.settings?.url
+                  ? { link: firstPost.settings.url }
+                  : {}),
+                ...(withPreset && presetId
+                  ? { text_format_preset_id: presetId }
+                  : {}),
+                message: firstPost.message,
+                published: true,
+              }),
             },
-            body: JSON.stringify({
-              ...(uploadPhotos?.length ? { attached_media: uploadPhotos } : {}),
-              ...(firstPost?.settings?.url
-                ? { link: firstPost.settings.url }
-                : {}),
-              message: firstPost.message,
-              published: true,
-            }),
-          },
-          'finalize upload'
-        )
-      ).json();
+            'finalize upload'
+          )
+        ).json();
+
+      // Facebook exposes no official preset list and adds/retires backgrounds
+      // over time, so a stale text_format_preset_id can make FB reject the whole
+      // post. Observed Graph API responses for a bad preset:
+      //   - malformed id  -> HTTP 400, code 100, message names
+      //                      "text_format_preset_id" explicitly
+      //   - retired numeric id -> HTTP 500, code 1, generic "unknown error"
+      //     (our fetch() retries 500s and then reports it with the body stripped)
+      // So retry once without the preset on an explicit preset error or a
+      // generic/unknown failure, but never on a recognized auth/token error
+      // (dropping the background can't fix that). A retry that only succeeds once
+      // the preset is removed confirms the preset was the cause.
+      const isPresetRejection = (err: any): boolean => {
+        const detail = `${err?.details?.[0]?.json ?? ''} ${err?.message ?? ''}`;
+        if (
+          /access token|re-authenticate|revoked|"code":\s*190\b/i.test(detail)
+        ) {
+          return false;
+        }
+        return (
+          /text_format_preset_id/i.test(detail) ||
+          /"code":\s*1\b/.test(detail) ||
+          String(err?.message) === 'Unknown Error'
+        );
+      };
+
+      let feedResult: any;
+      try {
+        feedResult = await publishFeed(!!presetId);
+      } catch (err) {
+        if (!presetId || !isPresetRejection(err)) {
+          throw err;
+        }
+        // Surface the (recovered) rejection in the logs, since the fallback
+        // below makes the activity succeed and Facebook's error would otherwise
+        // be swallowed silently.
+        console.warn(
+          'Facebook rejected text_format_preset_id — dropping the background and publishing as plain text',
+          {
+            preset: presetId,
+            facebook: (err as any)?.details?.[0]?.json,
+            message: (err as any)?.message,
+          }
+        );
+        feedResult = await publishFeed(false);
+      }
+
+      const { id: postId, permalink_url, ...all } = feedResult;
 
       finalUrl = permalink_url;
       finalId = postId;
@@ -494,27 +763,43 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     const until = dayjs().endOf('day').unix();
     const since = dayjs().subtract(date, 'day').unix();
 
+    // Reach/impression metrics (page_impressions_unique, page_posts_impressions_unique,
+    // page_video_views) were deprecated by Meta on 2026-06-15 and now return an
+    // "invalid metric" error. They are replaced by the Media Views metrics, which
+    // require Graph API v23.0+:
+    //   - page_total_media_view_unique: total unique views on the page's media (reach)
+    //   - page_media_view: total media views, broken down between paid and organic
     const { data } = await (
       await fetch(
-        `https://graph.facebook.com/v20.0/${id}/insights?metric=page_impressions_unique,page_posts_impressions_unique,page_post_engagements,page_daily_follows,page_video_views&access_token=${accessToken}&period=day&since=${since}&until=${until}`
+        `https://graph.facebook.com/v23.0/${id}/insights?metric=page_total_media_view_unique,page_media_view,page_post_engagements,page_daily_follows&access_token=${accessToken}&period=day&since=${since}&until=${until}`
       )
     ).json();
+
+    // page_media_view returns paid/organic breakdowns as an object; sum them to
+    // keep the single-total UI working.
+    const sumValue = (value: any): number => {
+      if (value && typeof value === 'object') {
+        return Object.values(value as Record<string, number>).reduce(
+          (sum: number, v: number) => sum + (Number(v) || 0),
+          0
+        );
+      }
+      return Number(value) || 0;
+    };
 
     return (
       data?.map((d: any) => ({
         label:
-          d.name === 'page_impressions_unique'
+          d.name === 'page_total_media_view_unique'
             ? 'Page Impressions'
             : d.name === 'page_post_engagements'
             ? 'Posts Engagement'
             : d.name === 'page_daily_follows'
             ? 'Page followers'
-            : d.name === 'page_video_views'
-            ? 'Videos views'
-            : 'Posts Impressions',
+            : 'Media views',
         percentageChange: 5,
         data: d?.values?.map((v: any) => ({
-          total: v.value,
+          total: sumValue(v.value),
           date: dayjs(v.end_time).format('YYYY-MM-DD'),
         })),
       })) || []
@@ -530,10 +815,13 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
     const today = dayjs().format('YYYY-MM-DD');
 
     try {
-      // Fetch post insights from Facebook Graph API
+      // Fetch post insights from Facebook Graph API.
+      // post_impressions_unique was deprecated by Meta on 2026-06-15; it is replaced
+      // by post_total_media_view_unique (unique media views = reach), available on
+      // Graph API v23.0+. Engagement metrics below are unaffected.
       const { data } = await (
         await this.fetch(
-          `https://graph.facebook.com/v20.0/${postId}/insights?metric=post_impressions_unique,post_reactions_by_type_total,post_clicks,post_clicks_by_type&access_token=${accessToken}`
+          `https://graph.facebook.com/v23.0/${postId}/insights?metric=post_total_media_view_unique,post_reactions_by_type_total,post_clicks,post_clicks_by_type&access_token=${accessToken}`
         )
       ).json();
 
@@ -551,7 +839,7 @@ export class FacebookProvider extends SocialAbstract implements SocialProvider {
         let total = '';
 
         switch (metric.name) {
-          case 'post_impressions_unique':
+          case 'post_total_media_view_unique':
             label = 'Impressions';
             total = String(value);
             break;

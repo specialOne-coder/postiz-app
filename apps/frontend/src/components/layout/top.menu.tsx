@@ -1,10 +1,12 @@
 'use client';
 
-import { FC, ReactNode } from 'react';
+import { FC, ReactNode, useCallback } from 'react';
 import { useUser } from '@gitroom/frontend/components/layout/user.context';
 import { useVariables } from '@gitroom/react/helpers/variable.context';
 import { useT } from '@gitroom/react/translation/get.transation.service.client';
 import { MenuItem } from '@gitroom/frontend/components/new-layout/menu-item';
+import { useModals } from '@gitroom/frontend/components/layout/new-modal';
+import { AgentMediaModal } from '@gitroom/frontend/components/layout/agent.media.modal';
 
 interface MenuItemInterface {
   name: string;
@@ -13,11 +15,22 @@ interface MenuItemInterface {
   role?: string[];
   hide?: boolean;
   requireBilling?: boolean;
+  onClick?: () => void;
 }
 
 export const useMenuItem = () => {
   const { isGeneral } = useVariables();
   const t = useT();
+  const { openModal } = useModals();
+
+  const handleAgentMediaClick = useCallback(() => {
+    openModal({
+      title: t('agent_media_title', 'UGC videos by AgentMedia'),
+      closeOnClickOutside: true,
+      closeOnEscape: true,
+      children: <AgentMediaModal />,
+    });
+  }, [openModal, t]);
 
   const firstMenu = [
     {
@@ -174,9 +187,10 @@ export const useMenuItem = () => {
           </g>
         </svg>
       ),
-      path: 'https://agent-media.ai',
+      path: '#',
       role: ['ADMIN', 'SUPERADMIN', 'USER'],
       requireBilling: true,
+      onClick: handleAgentMediaClick,
     },
     {
       name: t('affiliate', 'Affiliate'),
@@ -331,11 +345,12 @@ export const TopMenu: FC = () => {
                   label={item.name}
                   icon={item.icon}
                   key={item.name}
+                  onClick={item.onClick}
                 />
               ))
         }
       </div>
-      <div className="flex flex-col minCustom:gap-[16px] blurMe">
+      <div className="flex flex-col minCustom:gap-[20px] custom:gap-[8px] blurMe">
         {secondMenu
           .filter((f) => {
             if (f.hide) {
@@ -358,6 +373,7 @@ export const TopMenu: FC = () => {
               label={item.name}
               icon={item.icon}
               key={item.name}
+              onClick={item.onClick}
             />
           ))}
       </div>
