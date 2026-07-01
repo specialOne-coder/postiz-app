@@ -231,10 +231,6 @@ export class PostsService {
     return [];
   }
 
-  async getPostById(postId: string, orgId: string) {
-    return this._postRepository.getPostById(postId, orgId);
-  }
-
   async updateReleaseId(orgId: string, postId: string, releaseId: string, force?: boolean) {
     return this._postRepository.updateReleaseId(postId, orgId, releaseId, force);
   }
